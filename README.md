@@ -11,6 +11,7 @@
   <a href="#install-in-30-seconds">Quick Start</a> ·
   <a href="#let-your-agent-install-it">Agent Install</a> ·
   <a href="#build-from-source">Build from Source</a> ·
+  <a href="./docs/ios.md">iPhone &amp; iPad</a> ·
   <a href="./README_CN.md">简体中文</a>
 </p>
 
@@ -86,6 +87,22 @@ Prefer not to touch a terminal? Paste this into T3 Code (or Claude Code / Codex)
 ```text
 Download and unpack the latest prebuilt release of https://github.com/fingerless-527/t3code-kanban into ~/.t3code-kanban/dist using its install script, verify index.html exists, and print the exact folder path for me to select in View -> Use Custom Frontend. Do not modify the T3 Code app binary or desktop-settings.json.
 ```
+
+---
+
+## On your iPhone, iPad and iPhone Duo
+
+<p align="center">
+  <img src="./assets/ios-duo-board.png" width="100%" alt="Kanban on an open iPhone Duo: Todo, Running with live timers, Needs review and Viewed side by side" />
+</p>
+
+The board is also a native app you build and install yourself. It is designed around the **iPhone Duo**: four columns when open, the review queue and a live thread on either side of the fold when half-open, and one column on the cover display. The open thread follows you as you fold and unfold.
+
+```bash
+./scripts/build-ios.sh simulator   # or: device
+```
+
+You need a Mac with Xcode 27.1 or later. Setup, every layout and the Siri actions are in **[docs/ios.md](./docs/ios.md)**.
 
 ---
 

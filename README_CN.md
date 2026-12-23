@@ -11,6 +11,7 @@
   <a href="#30-秒快速上手">快速上手</a> ·
   <a href="#让-ai-帮你装">让 AI 帮你装</a> ·
   <a href="#从源码构建">源码构建</a> ·
+  <a href="./docs/ios.md">iPhone 与 iPad</a> ·
   <a href="./README.md">English</a>
 </p>
 
@@ -86,6 +87,22 @@
 ```text
 请运行 https://github.com/fingerless-527/t3code-kanban 的安装脚本，把最新版预构建包下载解压到 ~/.t3code-kanban/dist，确认 index.html 存在后，把目录路径告诉我，方便我在「视图 -> 使用自定义前端」里选中。不要改动 T3 Code 安装包本体和 desktop-settings.json。
 ```
+
+---
+
+## iPhone、iPad 与 iPhone Duo
+
+<p align="center">
+  <img src="./assets/ios-duo-board.png" width="100%" alt="展开的 iPhone Duo 上的看板：待处理、带实时计时的正在处理、待确认、已查看四列并排" />
+</p>
+
+看板也有原生 App，由你自己构建并安装。它专为 **iPhone Duo** 设计：展开时四列并排；半折时，待确认列表和实时对话分列折痕两侧；合上时外屏显示单列。折叠或展开时，正在看的对话会一直跟着你。
+
+```bash
+./scripts/build-ios.sh simulator   # 或 device
+```
+
+需要一台装有 Xcode 27.1 或更高版本的 Mac。安装步骤、各种布局和 Siri 操作见 **[docs/ios.md](./docs/ios.md)**（英文）。
 
 ---
 

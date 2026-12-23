@@ -1,0 +1,1077 @@
+diff --git a/apps/mobile/app.config.test.ts b/apps/mobile/app.config.test.ts
+index 518875bc..10e864a7 100644
+--- a/apps/mobile/app.config.test.ts
++++ b/apps/mobile/app.config.test.ts
+@@ -1,12 +1,12 @@
+-import { DEFAULT_HOSTED_APP_URL } from "@t3tools/shared/connectAuth";
+ import { afterEach, expect, it, vi } from "vite-plus/test";
+ 
+-import appleAppSiteAssociation from "../web/public/.well-known/apple-app-site-association.json";
+-import assetLinks from "../web/public/.well-known/assetlinks.json";
+-
+ // Keep config parsing independent of local env files and build credentials.
+ vi.mock("../../scripts/lib/public-config.ts", () => ({
+-  loadRepoEnv: () => ({ APP_VARIANT: process.env.APP_VARIANT }),
++  loadRepoEnv: () => ({
++    APP_VARIANT: process.env.APP_VARIANT,
++    T3CODE_IOS_PERSONAL_TEAM: process.env.T3CODE_IOS_PERSONAL_TEAM,
++    T3CODE_IOS_PERSONAL_TEAM_BUNDLE_ID: process.env.T3CODE_IOS_PERSONAL_TEAM_BUNDLE_ID,
++  }),
+ }));
+ 
+ afterEach(() => {
+@@ -25,21 +25,19 @@ it.each(["prod"])("rejects APP_VARIANT=%j before selecting production IDs", asyn
+   );
+ });
+ 
+-it.each([
+-  [undefined, "com.t3tools.t3code"],
+-  ["production", "com.t3tools.t3code"],
+-])("keeps the iOS and Android identifiers for APP_VARIANT=%j", async (value, identifier) => {
+-  const config = await loadConfig(value);
+-  expect(config.ios?.bundleIdentifier).toBe(identifier);
+-  expect(config.android?.package).toBe(identifier);
+-  // Copied thread links open this app only while app.t3.codes lists it.
+-  const host = new URL(DEFAULT_HOSTED_APP_URL).host;
+-  expect(config.ios?.associatedDomains).toContain(`applinks:${host}`);
+-  expect(appleAppSiteAssociation.applinks.details[0]?.appIDs).toContain(
+-    `${config.ios?.appleTeamId}.${identifier}`,
+-  );
+-  expect(config.android?.intentFilters?.[0]?.data).toEqual([
+-    { scheme: "https", host, pathPrefix: "/threads/" },
+-  ]);
+-  expect(assetLinks.map((link) => link.target.package_name)).toContain(identifier);
++it("refuses to build under T3 Code's own identity", async () => {
++  vi.stubEnv("T3CODE_IOS_PERSONAL_TEAM", undefined);
++  await expect(loadConfig("production")).rejects.toThrow("a bundle identifier you own");
++});
++
++it("carries nothing that belongs to T3 Code's own app", async () => {
++  vi.stubEnv("T3CODE_IOS_PERSONAL_TEAM", "1");
++  vi.stubEnv("T3CODE_IOS_PERSONAL_TEAM_BUNDLE_ID", "com.example.kanban");
++  const config = await loadConfig("production");
++  expect(config).toMatchObject({ name: "Kanban", scheme: "agentkanban" });
++  expect(config.ios?.bundleIdentifier).toBe("com.example.kanban");
++  expect(config.ios?.associatedDomains).toBeUndefined();
++  // Their update channel would replace this app's code with theirs.
++  expect(config.updates).toEqual({ enabled: false });
++  expect(JSON.stringify(config.plugins)).not.toContain("Allow T3 Code to");
+ });
+diff --git a/apps/mobile/app.config.ts b/apps/mobile/app.config.ts
+index 21768cc7..d5727834 100644
+--- a/apps/mobile/app.config.ts
++++ b/apps/mobile/app.config.ts
+@@ -2,6 +2,7 @@ import type { ExpoConfig } from "expo/config";
+ 
+ import { BRAND_ASSET_PATHS } from "../../scripts/lib/brand-assets.ts";
+ import { loadRepoEnv } from "../../scripts/lib/public-config.ts";
++import { withKanbanIdentity } from "./kanban/app-identity.ts";
+ 
+ type AppVariant = "development" | "preview" | "production";
+ 
+@@ -509,4 +510,4 @@ const config: ExpoConfig = {
+   },
+ };
+ 
+-export default config;
++export default withKanbanIdentity(config);
+diff --git a/apps/mobile/modules/t3-native-controls/ios/T3NativeControlsModule.swift b/apps/mobile/modules/t3-native-controls/ios/T3NativeControlsModule.swift
+index b94654c5..e0614d0d 100644
+--- a/apps/mobile/modules/t3-native-controls/ios/T3NativeControlsModule.swift
++++ b/apps/mobile/modules/t3-native-controls/ios/T3NativeControlsModule.swift
+@@ -59,6 +59,10 @@ public final class T3NativeControlsModule: Module {
+       ViewName("ScrollEdgeBleed")
+     }
+ 
++    View(KanbanQuietNavigationBarView.self) {
++      ViewName("KanbanQuietNavigationBar")
++    }
++
+     AsyncFunction("generateDpopKey") { T3DpopKeys.generate() }
+ 
+     AsyncFunction("dpopKeyMatches") { (privateKey: Data, publicKey: Data) in
+diff --git a/apps/mobile/modules/t3-native-controls/ios/T3SidebarTabBarView.swift b/apps/mobile/modules/t3-native-controls/ios/T3SidebarTabBarView.swift
+index 53f628f1..47b8a5bd 100644
+--- a/apps/mobile/modules/t3-native-controls/ios/T3SidebarTabBarView.swift
++++ b/apps/mobile/modules/t3-native-controls/ios/T3SidebarTabBarView.swift
+@@ -113,12 +113,12 @@ final class T3SidebarTabBarView: ExpoView, UITabBarDelegate {
+     let pullRequestIcon = UIImage(named: "pull-request", in: iconBundle, compatibleWith: nil)?.withRenderingMode(.alwaysTemplate)
+     let labels = [
+       "threads": "Chats", "pullRequests": "PRs", "issues": "Issues", "workflows": "Workflows",
+-      "usage": "Usage", "settings": "Settings",
++      "usage": "Usage", "settings": "Settings", "board": "Board",
+     ]
+     let issueIcon = UIImage(named: "issue", in: iconBundle, compatibleWith: nil)?.withRenderingMode(.alwaysTemplate)
+     let symbols = [
+       "threads": "text.bubble", "workflows": "point.3.connected.trianglepath.dotted",
+-      "usage": "chart.bar.xaxis", "settings": "gearshape",
++      "usage": "chart.bar.xaxis", "settings": "gearshape", "board": "rectangle.split.3x1",
+     ]
+     for (tab, label) in labels {
+       let icon = tab == "pullRequests" ? pullRequestIcon : tab == "issues" ? issueIcon : UIImage(systemName: symbols[tab] ?? "circle")
+diff --git a/apps/mobile/src/App.tsx b/apps/mobile/src/App.tsx
+index 18264642..386bf89e 100644
+--- a/apps/mobile/src/App.tsx
++++ b/apps/mobile/src/App.tsx
+@@ -143,13 +143,7 @@ function getAppStateFromPath(path: string, options: Parameters<typeof getStateFr
+ }
+ 
+ const appLinking = {
+-  prefixes: [
+-    Linking.createURL("/"),
+-    "t3code://",
+-    "t3code-dev://",
+-    "t3code-preview://",
+-    DEFAULT_HOSTED_APP_URL,
+-  ],
++  prefixes: [Linking.createURL("/"), DEFAULT_HOSTED_APP_URL],
+   config: { initialRouteName: "Home" },
+   filter: (url: string) => shouldHandleAppLink(url, hasCloudPublicConfig()),
+   getInitialURL: async () =>
+@@ -159,7 +153,8 @@ const appLinking = {
+       consumeNativeLaunchIntent: () => consumeAndroidLaunchIntent("url"),
+       cloudConfigured: hasCloudPublicConfig(),
+       isAndroid: Platform.OS === "android",
+-    })) ?? (await launchWorkspaceURL()),
++      // The board is home, so a launch never reopens the last chat over it.
++    })) ?? (Platform.OS === "ios" ? null : await launchWorkspaceURL()),
+   getActionFromState: (
+     state: Parameters<typeof getActionFromState>[0],
+     options: Parameters<typeof getActionFromState>[1],
+diff --git a/apps/mobile/src/components/BrandMark.tsx b/apps/mobile/src/components/BrandMark.tsx
+index d1257538..da3d126f 100644
+--- a/apps/mobile/src/components/BrandMark.tsx
++++ b/apps/mobile/src/components/BrandMark.tsx
+@@ -6,6 +6,7 @@ import { View } from "react-native";
+ import { AppText as Text } from "./ui/AppText";
+ import { T3_CODE_BRAND_MARK_SOURCE } from "./brandAssets";
+ 
++const BRAND_NAME = "Kanban";
+ const appVariant = Constants.expoConfig?.extra?.appVariant;
+ const DEFAULT_STAGE_LABEL =
+   appVariant === "development"
+@@ -33,7 +34,9 @@ export function BrandMark(props: { readonly compact?: boolean; readonly stageLab
+       />
+       <View className="gap-1">
+         <View className="flex-row items-center gap-2">
+-          <Text className="text-lg font-t3-bold tracking-[-0.4px] text-foreground">T3 Code</Text>
++          <Text className="text-lg font-t3-bold tracking-[-0.4px] text-foreground">
++            {BRAND_NAME}
++          </Text>
+           {stageLabel ? (
+             <View className="rounded-full bg-subtle px-2 py-1">
+               <Text className="text-3xs font-t3-bold tracking-[1.1px] uppercase text-foreground-muted">
+@@ -44,7 +47,7 @@ export function BrandMark(props: { readonly compact?: boolean; readonly stageLab
+         </View>
+         {!compact ? (
+           <Text className="text-xs font-medium text-foreground-muted">
+-            <T>Mobile control surface for your live coding environments</T>
++            <T>An unofficial client for T3 Code</T>
+           </Text>
+         ) : null}
+       </View>
+diff --git a/apps/mobile/src/components/CompactBrandTitle.tsx b/apps/mobile/src/components/CompactBrandTitle.tsx
+index 5a5b28e6..d2c4309b 100644
+--- a/apps/mobile/src/components/CompactBrandTitle.tsx
++++ b/apps/mobile/src/components/CompactBrandTitle.tsx
+@@ -1,17 +1,18 @@
+ import { NATIVE_WORKSPACE_COLUMNS_SUPPORTED } from "../native/NativeWorkspaceColumns";
+ import Constants from "expo-constants";
++import { Image } from "expo-image";
+ import { useGT } from "gt-react-native";
+ import { useState } from "react";
+ import { Platform, View } from "react-native";
+ 
+ import { AppText as Text } from "./ui/AppText";
+-import { T3Wordmark } from "./T3Wordmark";
++import { T3_CODE_BRAND_MARK_SOURCE } from "./brandAssets";
+ import { IPAD_HOME_TITLE_OFFSET } from "../lib/layoutMetrics";
+ import { resolveMobileStageLabel } from "../lib/mobileBranding";
+ import { useAndroidControlSizing } from "./ui/useAndroidControlSizing";
+ 
+ const BRAND_MAX_FONT_SCALE = 1.4;
+-const WORDMARK_SUFFIX = "Code";
++const WORDMARK = "Kanban";
+ 
+ export function brandTitleOffset(): number {
+   if (Platform.OS !== "ios") return 0;
+@@ -43,7 +44,7 @@ export function CompactBrandTitle(
+         props.fit && showStage ? (event) => setFullWidth(event.nativeEvent.layout.width) : undefined
+       }
+       aria-level={1}
+-      accessibilityLabel={props.accessibilityLabel ?? gt`T3 Code, Threads`}
++      accessibilityLabel={props.accessibilityLabel ?? gt`${{ product: WORDMARK }}, Threads`}
+       accessible
+       role="heading"
+       className="flex-row items-center gap-1.5"
+@@ -53,15 +54,19 @@ export function CompactBrandTitle(
+         props.fit && { flexShrink: 0 },
+       ]}
+     >
+-      <T3Wordmark colorClassName="accent-icon" height={Math.round(15 * scale)} />
++      <Image
++        source={T3_CODE_BRAND_MARK_SOURCE}
++        accessibilityIgnoresInvertColors
++        style={{ width: 22 * scale, height: 22 * scale, borderRadius: 6 * scale }}
++      />
+       {/* A logo beside a fixed-size wordmark: it may grow with Dynamic Type, not crowd the bar. */}
+       <Text
+         allowFontScaling={props.allowFontScaling}
+         maxFontSizeMultiplier={BRAND_MAX_FONT_SCALE}
+-        className="font-t3-medium text-foreground-muted"
++        className="font-t3-medium text-foreground"
+         style={{ fontSize: 21 * scale, letterSpacing: -0.5 * scale }}
+       >
+-        {WORDMARK_SUFFIX}
++        {WORDMARK}
+       </Text>
+       {showStage ? (
+         <View
+diff --git a/apps/mobile/src/components/T3Wordmark.tsx b/apps/mobile/src/components/T3Wordmark.tsx
+deleted file mode 100644
+index d7cac80d..00000000
+--- a/apps/mobile/src/components/T3Wordmark.tsx
++++ /dev/null
+@@ -1,28 +0,0 @@
+-import type { ColorValue } from "react-native";
+-import Svg, { Path } from "react-native-svg";
+-import { withUniwind } from "uniwind";
+-
+-const ThemedPath = withUniwind(Path);
+-
+-export function T3Wordmark(props: {
+-  readonly height: number;
+-  readonly color?: ColorValue;
+-  readonly colorClassName?: string;
+-}) {
+-  const aspectRatio = 94.3941 / 56.96;
+-  return (
+-    <Svg
+-      accessibilityLabel="T3"
+-      height={props.height}
+-      width={props.height * aspectRatio}
+-      viewBox="15.5309 37 94.3941 56.96"
+-    >
+-      <ThemedPath
+-        d="M33.4509 93V47.56H15.5309V37H64.3309V47.56H46.4109V93H33.4509ZM86.7253 93.96C82.832 93.96 78.9653 93.4533 75.1253 92.44C71.2853 91.3733 68.032 89.88 65.3653 87.96L70.4053 78.04C72.5386 79.5867 75.0186 80.8133 77.8453 81.72C80.672 82.6267 83.5253 83.08 86.4053 83.08C89.6586 83.08 92.2186 82.44 94.0853 81.16C95.952 79.88 96.8853 78.12 96.8853 75.88C96.8853 73.7467 96.0586 72.0667 94.4053 70.84C92.752 69.6133 90.0853 69 86.4053 69H80.4853V60.44L96.0853 42.76L97.5253 47.4H68.1653V37H107.365V45.4L91.8453 63.08L85.2853 59.32H89.0453C95.9253 59.32 101.125 60.8667 104.645 63.96C108.165 67.0533 109.925 71.0267 109.925 75.88C109.925 79.0267 109.099 81.9867 107.445 84.76C105.792 87.48 103.259 89.6933 99.8453 91.4C96.432 93.1067 92.0586 93.96 86.7253 93.96Z"
+-        color={props.color}
+-        colorClassName={props.colorClassName}
+-        fill="currentColor"
+-      />
+-    </Svg>
+-  );
+-}
+diff --git a/apps/mobile/src/components/brandAssets.ts b/apps/mobile/src/components/brandAssets.ts
+index 98febbc2..70dc6d23 100644
+--- a/apps/mobile/src/components/brandAssets.ts
++++ b/apps/mobile/src/components/brandAssets.ts
+@@ -1,10 +1 @@
+-import Constants from "expo-constants";
+-
+-const appVariant = Constants.expoConfig?.extra?.appVariant;
+-
+-export const T3_CODE_BRAND_MARK_SOURCE =
+-  appVariant === "development"
+-    ? require("../../../../assets/dev/blueprint-web-apple-touch-180.png")
+-    : appVariant === "preview"
+-      ? require("../../../../assets/nightly/nightly-web-apple-touch-180.png")
+-      : require("../../../../assets/prod/t3-black-web-apple-touch-180.png");
++export const T3_CODE_BRAND_MARK_SOURCE = require("../../assets/kanban/mark-180.png");
+diff --git a/apps/mobile/src/components/ui/AppBar.tsx b/apps/mobile/src/components/ui/AppBar.tsx
+index 7018e4e3..ab551972 100644
+--- a/apps/mobile/src/components/ui/AppBar.tsx
++++ b/apps/mobile/src/components/ui/AppBar.tsx
+@@ -14,6 +14,7 @@ import { useDeviceType } from "../../native/native-layout-metrics";
+ import { isDuoDevice } from "../../lib/device-type";
+ import { useAdaptiveWorkspaceLayout } from "../../features/layout/AdaptiveWorkspaceLayout";
+ import { useSidebarToggle } from "../../features/layout/useSidebarToggle";
++import { WorkspacePageContext } from "../../native/v5-workspace-context";
+ import { InspectorCloseContext } from "../../features/layout/inspector-bar-store";
+ import {
+   createNativeMailSearchToolbarItem,
+@@ -78,7 +79,10 @@ export function AppBar(props: AppBarProps) {
+       return route?.name === "Thread" && index > 0 && routes?.[index - 1]?.name === "Thread";
+     },
+   );
+-  const listBeside = layout.usesSplitView && props.onBackToList !== undefined && !threadBelow;
++  // Over a full-page tab, such as the board, there is no list beside the page either.
++  const workspacePage = use(WorkspacePageContext);
++  const listBeside =
++    layout.usesSplitView && !workspacePage && props.onBackToList !== undefined && !threadBelow;
+   const rootBack =
+     ownsInspectorBar && props.onBack
+       ? props.onBack
+diff --git a/apps/mobile/src/components/ui/AppSymbol.android.tsx b/apps/mobile/src/components/ui/AppSymbol.android.tsx
+index 08ce436d..61e76750 100644
+--- a/apps/mobile/src/components/ui/AppSymbol.android.tsx
++++ b/apps/mobile/src/components/ui/AppSymbol.android.tsx
+@@ -1,3 +1,5 @@
++import IconLayoutKanban from "@tabler/icons-react-native/IconLayoutKanban";
++import IconPinnedFilled from "@tabler/icons-react-native/IconPinnedFilled";
+ import type { Icon } from "@tabler/icons-react-native/types";
+ /* Package-root imports eagerly register the entire Tabler icon set in Metro. */
+ import IconAdjustmentsHorizontal from "@tabler/icons-react-native/IconAdjustmentsHorizontal";
+@@ -153,6 +155,8 @@ import { StyleSheet, View } from "react-native";
+ import { withUniwind } from "uniwind";
+ 
+ const ANDROID_ICON_BY_SF_SYMBOL = {
++  "pin.fill": IconPinnedFilled,
++  "rectangle.split.3x1": IconLayoutKanban,
+   plusminus: IconPlusMinus,
+   "git.pull-request.closed": IconGitPullRequestClosed,
+   "git.pull-request.draft": IconGitPullRequestDraft,
+diff --git a/apps/mobile/src/features/agent-awareness/remoteRegistration.ts b/apps/mobile/src/features/agent-awareness/remoteRegistration.ts
+index 4e7240c4..f4ca1596 100644
+--- a/apps/mobile/src/features/agent-awareness/remoteRegistration.ts
++++ b/apps/mobile/src/features/agent-awareness/remoteRegistration.ts
+@@ -182,7 +182,7 @@ function readRelayConfig(): { readonly url: string } | null {
+ }
+ 
+ function canRegisterRemoteLiveActivities(): boolean {
+-  return Platform.OS === "ios";
++  return Platform.OS === "ios" && supportsAgentAwarenessPush();
+ }
+ 
+ function canRegisterPushNotifications(): boolean {
+diff --git a/apps/mobile/src/features/connection/ConnectionsNewRouteScreen.tsx b/apps/mobile/src/features/connection/ConnectionsNewRouteScreen.tsx
+index 9048b269..b78aceff 100644
+--- a/apps/mobile/src/features/connection/ConnectionsNewRouteScreen.tsx
++++ b/apps/mobile/src/features/connection/ConnectionsNewRouteScreen.tsx
+@@ -16,7 +16,7 @@ import {
+ import type { EnvironmentId } from "@t3tools/contracts";
+ import { useAtomValue } from "@effect/atom-react";
+ import { useEffect, useRef, useState } from "react";
+-import { Linking, Pressable, StyleSheet, View } from "react-native";
++import { Keyboard, Linking, Pressable, StyleSheet, View } from "react-native";
+ import Svg, { Defs, RadialGradient, Rect, Stop } from "react-native-svg";
+ import { useSafeAreaInsets } from "react-native-safe-area-context";
+ import { cn } from "../../lib/cn";
+@@ -40,6 +40,21 @@ import { splitEnvironmentSections } from "./environmentSections";
+ import { leaveSettingsPage } from "../settings/settings-navigation";
+ import { workspaceHasColumns } from "../layout/workspace/workspace-selection-store";
+ import { m } from "../../i18n/messages";
++import { isAppActive, subscribeAppActive } from "../../lib/appState";
++import { tk, useKanbanLang } from "../kanban/kanban-i18n";
++import { isLocalNetworkHost, retryPastLocalNetworkPrompt } from "../kanban/local-network-access";
++
++const pauseForPrompt = () => new Promise<void>((resolve) => setTimeout(resolve, 700));
++
++function untilAppActive(): Promise<void> {
++  if (isAppActive()) return Promise.resolve();
++  return new Promise((resolve) => {
++    const unsubscribe = subscribeAppActive(() => {
++      unsubscribe();
++      resolve();
++    });
++  });
++}
+ 
+ type ConnectionsNewRouteParams = {
+   readonly mode?: string;
+@@ -102,6 +117,8 @@ function PairingForm({
+   const [codeInput, setCodeInput] = useState(initialPairing.code);
+   const [isSubmitting, setIsSubmitting] = useState(false);
+   const [submitError, setSubmitError] = useState<string | null>(null);
++  const [networkBlocked, setNetworkBlocked] = useState(false);
++  const lang = useKanbanLang();
+   // The user's own edit or submit dismisses the dev auto-connect report.
+   const [ownAttempt, setOwnAttempt] = useState(false);
+   const autoConnect = autoConnectReport(
+@@ -134,6 +151,7 @@ function PairingForm({
+ 
+   const clearError = () => {
+     setSubmitError(null);
++    setNetworkBlocked(false);
+     setOwnAttempt(true);
+   };
+ 
+@@ -200,15 +218,34 @@ function PairingForm({
+   };
+ 
+   const handleSubmit = async () => {
++    // It would cover the error.
++    Keyboard.dismiss();
+     const pairingUrl = buildPairingUrl(hostInput, codeInput);
+     setOwnAttempt(true);
+     setSubmitError(null);
++    setNetworkBlocked(false);
+     setIsSubmitting(true);
+     onChangeConnectionPairingUrl(pairingUrl);
+-    const outcome = await onConnectPress(pairingUrl, routeFor);
++    const outcome = await retryPastLocalNetworkPrompt({
++      address: hostInput,
++      attempt: () => onConnectPress(pairingUrl, routeFor),
++      pause: pauseForPrompt,
++      untilActive: untilAppActive,
++      cancelled: () => !mountedRef.current,
++    });
+     if (!mountedRef.current) return;
+     setIsSubmitting(false);
+-    setSubmitError(outcome.error);
++    const blocked = outcome.unreachable === true && isLocalNetworkHost(hostInput);
++    setNetworkBlocked(blocked);
++    setSubmitError(
++      blocked
++        ? tk(
++            lang,
++            "无法连接到这台电脑。请在系统设置中为 Kanban 打开“本地网络”，并确认两台设备在同一 Wi-Fi 下。",
++            "Can't reach this computer. In Settings, make sure Local Network is on for Kanban, and that both devices are on the same Wi-Fi.",
++          )
++        : outcome.error,
++    );
+     if (!navigation.isFocused()) return;
+     void Haptics.notificationAsync(
+       outcome.ok
+@@ -323,6 +360,16 @@ function PairingForm({
+                   ? gt`Create a pairing code on ${{ environment: linked.label }}, in its Settings → Sharing & access or with \`t3 auth pairing create\`, and enter it here.`
+                   : gt`For machines on your local network or tailnet. The machine keeps its own provider credentials.`)}
+             </Text>
++            {networkBlocked ? (
++              <View className="flex-row px-2">
++                <Button
++                  tone="text"
++                  size="compact"
++                  label={gt`Open Settings`}
++                  onPress={() => void Linking.openSettings()}
++                />
++              </View>
++            ) : null}
+           </View>
+ 
+           {account === "signed-in" ? <T3ConnectSection /> : null}
+diff --git a/apps/mobile/src/features/connection/WelcomeRouteScreen.tsx b/apps/mobile/src/features/connection/WelcomeRouteScreen.tsx
+index d7b0529c..2a462bca 100644
+--- a/apps/mobile/src/features/connection/WelcomeRouteScreen.tsx
++++ b/apps/mobile/src/features/connection/WelcomeRouteScreen.tsx
+@@ -9,9 +9,9 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
+ import { SymbolView } from "../../components/ui/AppSymbol";
+ import { AppText as Text } from "../../components/ui/AppText";
+ import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
+-import { WelcomeIntro } from "../../components/ui/WelcomeIntro";
+ import { resetRootStack } from "../../lib/root-stack-reset";
+ import { environmentCatalog } from "../../connection/catalog";
++import { KanbanWelcomeIntro } from "../kanban/KanbanWelcomeIntro";
+ 
+ export function WelcomeRouteScreen() {
+   const gt = useGT();
+@@ -63,13 +63,13 @@ export function WelcomeRouteScreen() {
+           paddingRight: insets.right,
+         }}
+       >
+-        <WelcomeIntro>
++        <KanbanWelcomeIntro>
+           <Text
+             accessibilityRole="header"
+             className="text-center font-t3-bold text-white"
+             style={{ fontSize: 32, lineHeight: 39, letterSpacing: -1.25 }}
+           >
+-            {gt`Welcome to ${{ product: "T3 Code" }}`}
++            {gt`Welcome to ${{ product: "Kanban" }}`}
+           </Text>
+           <Text
+             className="mt-3 max-w-[246px] text-center"
+@@ -102,7 +102,7 @@ export function WelcomeRouteScreen() {
+               {pair}
+             </Text>
+           </Pressable>
+-        </WelcomeIntro>
++        </KanbanWelcomeIntro>
+       </ScreenScrollView>
+     </View>
+   );
+diff --git a/apps/mobile/src/features/home/WorkspaceConnectionTitle.tsx b/apps/mobile/src/features/home/WorkspaceConnectionTitle.tsx
+index 66e1184e..173c1678 100644
+--- a/apps/mobile/src/features/home/WorkspaceConnectionTitle.tsx
++++ b/apps/mobile/src/features/home/WorkspaceConnectionTitle.tsx
+@@ -101,6 +101,11 @@ function StatusFadeIn(props: {
+   );
+ }
+ 
++/** Whether there is a status to show now, for a screen that has no title to show it in. */
++export function useHasWorkspaceConnectionStatus(): boolean {
++  return use(ConnectionStatusContext) !== null;
++}
++
+ export function WorkspaceConnectionTitle(props: {
+   readonly brand: ReactNode;
+   readonly onPress?: () => void;
+diff --git a/apps/mobile/src/features/layout/createWorkspaceStackNavigator.ios.tsx b/apps/mobile/src/features/layout/createWorkspaceStackNavigator.ios.tsx
+index e873e0e6..8698e7e0 100644
+--- a/apps/mobile/src/features/layout/createWorkspaceStackNavigator.ios.tsx
++++ b/apps/mobile/src/features/layout/createWorkspaceStackNavigator.ios.tsx
+@@ -41,6 +41,7 @@ import { NAVIGATION_TAB_ORDER } from "./workspace/navigation-tab-order";
+ import { workspaceUsesColumns } from "./workspace/workspace-tabs-state";
+ import { useWorkspaceCompose } from "./workspace/useWorkspaceCompose";
+ import { selectedIssueKeyOf } from "../issues/issueParams";
++import { KanbanIntentHandler } from "../kanban/kanban-intents";
+ import { isSettingsRoute, settingsOpenIn } from "../settings/settings-navigation";
+ import { workspaceRoutesOf } from "./workspace-overlay-routes";
+ import { setNativelyPoppingWorkspaceRoute } from "./workspace/workspace-detail-selection";
+@@ -77,6 +78,7 @@ import {
+   NativeWorkspaceInspectorContext,
+   NativeWorkspaceModeContext,
+   NativeWorkspaceTabActivityContext,
++  WorkspacePageContext,
+   WorkspaceSlotOptionsContext,
+   slotScreenOptions,
+ } from "../../native/v5-workspace-context";
+@@ -542,18 +544,24 @@ function WorkspaceStackView(props: ViewProps & { readonly nativeColumns: boolean
+               detail={detail}
+             />
+           ) : (
+-            <V5CardStackView
+-              {...props}
+-              onRootVisibilityChange={setPrimaryVisible}
+-              onNativePopChange={setNativelyPoppingWorkspaceRoute}
+-              descriptors={slotDescriptors}
+-              state={{
+-                ...props.state,
+-                routes: [primaryRoute, ...detail],
+-                index: detail.length,
+-                preloadedRoutes: [],
+-              }}
+-            />
++            <WorkspacePageContext
++              value={
++                !workspaceUsesColumns(slotWorkspace.state.selectedTab, slotWorkspace.settingsOpen)
++              }
++            >
++              <V5CardStackView
++                {...props}
++                onRootVisibilityChange={setPrimaryVisible}
++                onNativePopChange={setNativelyPoppingWorkspaceRoute}
++                descriptors={slotDescriptors}
++                state={{
++                  ...props.state,
++                  routes: [primaryRoute, ...detail],
++                  index: detail.length,
++                  preloadedRoutes: [],
++                }}
++              />
++            </WorkspacePageContext>
+           );
+         }}
+       </WorkspaceNativeTabs>
+@@ -645,7 +653,8 @@ function WorkspaceStackNavigator({
+   return (
+     <NativeWorkspaceModeContext value={usesNativeWorkspaceColumns}>
+       <NavigationContent>
+-        <WorkspaceTabsProvider settingsOpen={settingsOpen}>
++        <WorkspaceTabsProvider settingsOpen={settingsOpen} initialTab="board">
++          <KanbanIntentHandler />
+           <WorkspaceStackView
+             nativeColumns={usesNativeWorkspaceColumns}
+             {...rest}
+diff --git a/apps/mobile/src/features/layout/useSidebarToggle.ts b/apps/mobile/src/features/layout/useSidebarToggle.ts
+index ba779e1e..6d3765a9 100644
+--- a/apps/mobile/src/features/layout/useSidebarToggle.ts
++++ b/apps/mobile/src/features/layout/useSidebarToggle.ts
+@@ -1,6 +1,8 @@
+ import { useGT } from "gt-react-native";
++import { use } from "react";
+ 
+ import { usePaneRole } from "../../components/ui/Pane";
++import { WorkspacePageContext } from "../../native/v5-workspace-context";
+ import { useAdaptiveWorkspaceLayout, useWorkspacePaneState } from "./adaptive-workspace-context";
+ 
+ /** The content pane's sidebar button, or null where there's no sidebar beside it to toggle. */
+@@ -9,7 +11,8 @@ export function useSidebarToggle() {
+   const role = usePaneRole();
+   const { layout, togglePrimarySidebar } = useAdaptiveWorkspaceLayout();
+   const { panes, sidebarToggleable } = useWorkspacePaneState();
+-  if (role !== "content" || !sidebarToggleable) return null;
++  const workspacePage = use(WorkspacePageContext);
++  if (role !== "content" || !sidebarToggleable || workspacePage) return null;
+   const maximizes = panes.primarySidebarVisible && layout.variant !== "medium";
+   return {
+     visible: panes.primarySidebarVisible,
+diff --git a/apps/mobile/src/features/layout/workspace/WorkspaceRootScreen.tsx b/apps/mobile/src/features/layout/workspace/WorkspaceRootScreen.tsx
+index 45c7e147..2e1051ac 100644
+--- a/apps/mobile/src/features/layout/workspace/WorkspaceRootScreen.tsx
++++ b/apps/mobile/src/features/layout/workspace/WorkspaceRootScreen.tsx
+@@ -32,6 +32,8 @@ import { WorkspaceConnectionTitle } from "../../home/WorkspaceConnectionTitle";
+ import { useAdaptiveWorkspaceLayout } from "../AdaptiveWorkspaceLayout";
+ import { PullRequestsScreen } from "../../pull-requests/PullRequestsScreen";
+ import { IssuesScreen } from "../../issues/IssuesScreen";
++import { KanbanBoardScreen } from "../../kanban/KanbanBoardScreen";
++import { boardHidesTitle } from "../../kanban/kanban-layout";
+ import {
+   WorkspaceTabsContext,
+   WorkspaceTabsProvider,
+@@ -76,7 +78,7 @@ function WorkspaceRootTitle(props: {
+             <SharedSlotTitle tab={state.selectedTab} />
+           ) : (
+             <CompactBrandTitle
+-              accessibilityLabel={gt`${{ product: "T3 Code" }}, ${{ title: tabTitle }}`}
++              accessibilityLabel={gt`${{ product: "Kanban" }}, ${{ title: tabTitle }}`}
+               fit
+             />
+           )
+@@ -116,6 +118,11 @@ function WorkspaceRootContent() {
+   const { state } = workspace;
+   // Settings is a workspace tab too; its list takes the place of the selected tab's.
+   const settingsOpen = workspace.settingsOpen;
++  const untitledBoard =
++    !settingsOpen &&
++    enabled.length > 0 &&
++    state.selectedTab === "board" &&
++    boardHidesTitle(nativeMetrics);
+   const headerOnly = use(NativeWorkspaceTabActivityContext)?.headerOnly === true;
+   const renderHeaderTitle = () => (
+     <WorkspaceRootTitle
+@@ -163,11 +170,13 @@ function WorkspaceRootContent() {
+             enabled.length,
+           ]}
+           options={{
+-            title: settingsOpen
+-              ? gt`Settings`
+-              : enabled.length
+-                ? m(TAB_TITLES[state.selectedTab])
+-                : gt({ context: "screen title when every navigation tab is hidden" })`Navigation`,
++            title: untitledBoard
++              ? ""
++              : settingsOpen
++                ? gt`Settings`
++                : enabled.length
++                  ? m(TAB_TITLES[state.selectedTab])
++                  : gt({ context: "screen title when every navigation tab is hidden" })`Navigation`,
+             headerShown: true,
+             headerTransparent: NATIVE_LIQUID_GLASS_SUPPORTED,
+             headerStyle: NATIVE_LIQUID_GLASS_SUPPORTED
+@@ -181,7 +190,10 @@ function WorkspaceRootContent() {
+             // Beside a detail column the tab bar names the tab and the detail header the page,
+             // so the sidebar keeps the brand.
+             headerTitle:
+-              sidebarNavigation || (!settingsOpen && workspaceUsesColumns(state.selectedTab))
++              !untitledBoard &&
++              (sidebarNavigation ||
++                (!settingsOpen &&
++                  (state.selectedTab === "board" || workspaceUsesColumns(state.selectedTab))))
+                 ? renderHeaderTitle
+                 : undefined,
+           }}
+@@ -192,6 +204,8 @@ function WorkspaceRootContent() {
+             <WorkspaceSettingsList />
+           ) : enabled.length === 0 ? (
+             <WorkspaceNoTabs />
++          ) : state.selectedTab === "board" ? (
++            <KanbanBoardScreen headerTrailing={usageComposeButton} />
+           ) : state.selectedTab === "threads" ? (
+             <HomeRouteScreen />
+           ) : state.selectedTab === "pullRequests" ? (
+@@ -212,7 +226,9 @@ function WorkspaceRootContent() {
+           workspaceUsesColumns(state.selectedTab) ? (
+           <WorkspaceToolbar sidebar={sidebarNavigation} onNewTask={startNewTask} />
+         ) : (
+-          <WorkspaceSectionToolbar showCompose={state.selectedTab !== "usage"} />
++          <WorkspaceSectionToolbar
++            showCompose={state.selectedTab !== "usage" && state.selectedTab !== "board"}
++          />
+         )}
+       </View>
+     </WorkspaceTabsContext>
+diff --git a/apps/mobile/src/features/layout/workspace/WorkspaceTabsContext.tsx b/apps/mobile/src/features/layout/workspace/WorkspaceTabsContext.tsx
+index 924eb100..97db9ef8 100644
+--- a/apps/mobile/src/features/layout/workspace/WorkspaceTabsContext.tsx
++++ b/apps/mobile/src/features/layout/workspace/WorkspaceTabsContext.tsx
+@@ -81,6 +81,7 @@ function resolveWorkspaceTabsSelection(
+ function createWorkspaceTabsModel(selectedTab?: WorkspaceTab) {
+   const stored = Atom.make(initialWorkspaceTabsState(selectedTab));
+   const scrollOffsets: Record<WorkspaceSearchTab, number> = {
++    board: 0,
+     threads: 0,
+     pullRequests: 0,
+     issues: 0,
+diff --git a/apps/mobile/src/features/layout/workspace/WorkspaceToolbar.tsx b/apps/mobile/src/features/layout/workspace/WorkspaceToolbar.tsx
+index 99be0a7d..5794306f 100644
+--- a/apps/mobile/src/features/layout/workspace/WorkspaceToolbar.tsx
++++ b/apps/mobile/src/features/layout/workspace/WorkspaceToolbar.tsx
+@@ -60,7 +60,11 @@ export function WorkspaceToolbar(props: {
+   const selectedTab = workspace.settingsOpen ? "settings" : workspace.state.selectedTab;
+   const tab = workspace.state.tabs[selectedTab];
+   const searchLabel = m(
+-    SEARCH_LABELS[selectedTab === "usage" || selectedTab === "workflows" ? "threads" : selectedTab],
++    SEARCH_LABELS[
++      selectedTab === "board" || selectedTab === "usage" || selectedTab === "workflows"
++        ? "threads"
++        : selectedTab
++    ],
+   );
+   const { isTabActive: isListTabActive } = workspace;
+   // A retained tab slot stays mounted while another is shown.
+@@ -178,6 +182,28 @@ export function WorkspaceToolbar(props: {
+       separateBackground
+     />
+   ) : null;
++  const listMenu = workspace.settingsOpen
++    ? settingsMenu
++    : selectedTab === "threads"
++      ? searchHistory.menu
++      : null;
++  // With the Board tab, the folded Duo's side bar has room for two of these once a Live Activity
++  // takes its share; a third slides under the tabs. So a list's menu takes search in.
++  const sharedMenu =
++    foldedSearch && !searchVisible && listMenu !== null ? (
++      <Toolbar.Menu
++        title={gt`More actions`}
++        accessibilityLabel={gt`More actions`}
++        icon="ellipsis"
++        separateBackground
++      >
++        <Toolbar.MenuAction icon="magnifyingglass" onPress={focusSearch}>
++          {searchLabel}
++        </Toolbar.MenuAction>
++        {createNativeHeaderMenu(listMenu)}
++      </Toolbar.Menu>
++    ) : null;
++  const foldedCompose = nativeToolbarCompose && !(searchVisible && listMenu !== null);
+   return (
+     <>
+       <NativeStackScreenOptions
+@@ -234,20 +260,18 @@ export function WorkspaceToolbar(props: {
+       {/* UIKit lays trailing items out from the edge inward. */}
+       {workspace.settingsOpen ? (
+         <Toolbar placement="right">
+-          {searchButton}
+-          {nativeToolbarCompose && foldedSearch ? <Toolbar.Spacer width={8} /> : null}
+-          {createNativeHeaderMenu(settingsMenu)}
+-          {nativeToolbarCompose ? composeButton : null}
++          {sharedMenu ?? searchButton}
++          {foldedCompose ? <Toolbar.Spacer width={8} /> : null}
++          {sharedMenu ? null : createNativeHeaderMenu(settingsMenu)}
++          {foldedCompose ? composeButton : null}
+           {headerComposeButton}
+         </Toolbar>
+       ) : (
+         <Toolbar placement="right">
+-          {searchButton}
+-          {nativeToolbarCompose && foldedSearch ? <Toolbar.Spacer width={8} /> : null}
+-          {selectedTab === "threads" && searchHistory.menu
+-            ? createNativeHeaderMenu(searchHistory.menu)
+-            : null}
+-          {nativeToolbarCompose ? composeButton : null}
++          {sharedMenu ?? searchButton}
++          {foldedCompose ? <Toolbar.Spacer width={8} /> : null}
++          {listMenu !== null && sharedMenu === null ? createNativeHeaderMenu(listMenu) : null}
++          {foldedCompose ? composeButton : null}
+           {headerComposeButton}
+           {NATIVE_LIQUID_GLASS_SUPPORTED ? null : (
+             <Toolbar.Button
+diff --git a/apps/mobile/src/features/layout/workspace/navigation-tab-order.test.ts b/apps/mobile/src/features/layout/workspace/navigation-tab-order.test.ts
+index 53935958..b5dc34a4 100644
+--- a/apps/mobile/src/features/layout/workspace/navigation-tab-order.test.ts
++++ b/apps/mobile/src/features/layout/workspace/navigation-tab-order.test.ts
+@@ -8,9 +8,10 @@ describe("navigation tab order", () => {
+       "threads",
+       "pullRequests",
+     );
+-    expect(visibleNavigationTabs(undefined, hidden)).toEqual(["threads", "issues"]);
++    expect(visibleNavigationTabs(undefined, hidden)).toEqual(["board", "threads", "issues"]);
+     const activeHidden = effectiveHiddenNavigationTabs(["issues"], "issues", "issues");
+     expect(visibleNavigationTabs(undefined, activeHidden)).toEqual([
++      "board",
+       "threads",
+       "pullRequests",
+       "usage",
+@@ -20,9 +21,9 @@ describe("navigation tab order", () => {
+         undefined,
+         effectiveHiddenNavigationTabs(["issues", "pullRequests"], "threads", "issues"),
+       ),
+-    ).toEqual(["threads", "usage"]);
++    ).toEqual(["board", "threads", "usage"]);
+     expect(
+       visibleNavigationTabs(undefined, effectiveHiddenNavigationTabs([], "threads", "issues")),
+-    ).toEqual(["threads", "issues", "usage"]);
++    ).toEqual(["board", "threads", "issues", "usage"]);
+   });
+ });
+diff --git a/apps/mobile/src/features/layout/workspace/navigation-tab-order.ts b/apps/mobile/src/features/layout/workspace/navigation-tab-order.ts
+index 955b3984..5db962bf 100644
+--- a/apps/mobile/src/features/layout/workspace/navigation-tab-order.ts
++++ b/apps/mobile/src/features/layout/workspace/navigation-tab-order.ts
+@@ -1,6 +1,12 @@
+ import { msg, type Msg } from "gt-react-native";
+ 
+-export const NAVIGATION_TAB_ORDER = ["threads", "pullRequests", "issues", "usage"] as const;
++export const NAVIGATION_TAB_ORDER = [
++  "board",
++  "threads",
++  "pullRequests",
++  "issues",
++  "usage",
++] as const;
+ /** Built, but left out of the tab bar while workflows are a soft launch on web. */
+ type UnlistedTab = "workflows";
+ export type NavigationTab = (typeof NAVIGATION_TAB_ORDER)[number] | UnlistedTab;
+@@ -42,6 +48,7 @@ export function navigationCustomizationAvailable(
+ }
+ 
+ export const NAVIGATION_TAB_LABELS: Readonly<Record<NavigationTab, string | Msg>> = {
++  board: msg({ context: "navigation tab, kanban board of threads" })`Board`,
+   threads: msg({ context: "navigation tab, list of chat threads" })`Threads`,
+   pullRequests: msg({ context: "navigation tab, pull requests" })`Pulls`,
+   issues: msg({ context: "navigation tab, issues from an issue tracker" })`Issues`,
+diff --git a/apps/mobile/src/features/layout/workspace/navigation-tabs.ts b/apps/mobile/src/features/layout/workspace/navigation-tabs.ts
+index 13a10743..60c9b3be 100644
+--- a/apps/mobile/src/features/layout/workspace/navigation-tabs.ts
++++ b/apps/mobile/src/features/layout/workspace/navigation-tabs.ts
+@@ -25,6 +25,7 @@ export const WORKSPACE_TAB_LABELS = {
+ };
+ 
+ export const NAVIGATION_TAB_ICONS = {
++  board: "rectangle.split.3x1",
+   threads: "text.bubble",
+   pullRequests: PullRequestGlyph.pullRequest,
+   issues: "git.issue",
+diff --git a/apps/mobile/src/features/layout/workspace/workspace-tabs-state.ts b/apps/mobile/src/features/layout/workspace/workspace-tabs-state.ts
+index e6d071a7..2d4add76 100644
+--- a/apps/mobile/src/features/layout/workspace/workspace-tabs-state.ts
++++ b/apps/mobile/src/features/layout/workspace/workspace-tabs-state.ts
+@@ -19,7 +19,7 @@ export type WorkspaceSearchMode = "resting" | "active" | "expanded";
+ 
+ /** Settings, Chats, pull requests and issues pair a list with a detail column; the others are one page. */
+ export function workspaceUsesColumns(tab: WorkspaceTab, settingsOpen = false) {
+-  return settingsOpen || (tab !== "usage" && tab !== "workflows");
++  return settingsOpen || (tab !== "board" && tab !== "usage" && tab !== "workflows");
+ }
+ 
+ export interface WorkspaceTabState {
+@@ -60,6 +60,7 @@ export function initialWorkspaceTabsState(
+     selectedTab,
+     selectionRevision: 0,
+     tabs: {
++      board: emptyTab(),
+       threads: emptyTab(),
+       pullRequests: emptyTab(),
+       issues: emptyTab(),
+@@ -91,7 +92,7 @@ export function workspaceTabsReducer(
+           selectionRevision: state.selectionRevision + 1,
+         };
+   const tab = action.tab ?? state.selectedTab;
+-  if (tab === "usage" || tab === "workflows") return state;
++  if (tab === "board" || tab === "usage" || tab === "workflows") return state;
+   const current = state.tabs[tab];
+   let next: WorkspaceTabState;
+   switch (action.type) {
+diff --git a/apps/mobile/src/features/observability/observe.ts b/apps/mobile/src/features/observability/observe.ts
+index fbbb5e22..1cea4645 100644
+--- a/apps/mobile/src/features/observability/observe.ts
++++ b/apps/mobile/src/features/observability/observe.ts
+@@ -2,10 +2,10 @@ import Constants from "expo-constants";
+ import { Observe } from "expo-observe";
+ 
+ // Importing expo-observe installs its global JS error handler; reports leave only through the relay.
+-const relayUrl: unknown = Constants.expoConfig?.extra?.relay?.url;
+ const appVariant: unknown = Constants.expoConfig?.extra?.appVariant;
+ 
+-export const crashReportingAvailable = typeof relayUrl === "string" && relayUrl.trim() !== "";
++// This unofficial build uses the relay to connect, but its crashes are not T3 Tools' to receive.
++export const crashReportingAvailable: boolean = false;
+ 
+ interface PromiseRejectionTracker {
+   readonly enablePromiseRejectionTracker?: (options: {
+diff --git a/apps/mobile/src/features/settings/SettingsAboutRouteScreen.tsx b/apps/mobile/src/features/settings/SettingsAboutRouteScreen.tsx
+index 6cb99a79..cc3e3c01 100644
+--- a/apps/mobile/src/features/settings/SettingsAboutRouteScreen.tsx
++++ b/apps/mobile/src/features/settings/SettingsAboutRouteScreen.tsx
+@@ -35,6 +35,12 @@ export function SettingsAboutRouteScreen() {
+         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
+       >
+         <AppSettingsSection />
++        <Text className="px-4 text-sm leading-normal text-foreground-muted">
++          <T>
++            An unofficial community app built from the open source code of T3 Code. Not affiliated
++            with, sponsored by, or endorsed by T3 Tools, Inc.
++          </T>
++        </Text>
+       </ScrollView>
+     </SettingsScreen>
+   );
+@@ -136,7 +142,6 @@ function AppSettingsSection() {
+         label={gt`Open source licenses`}
+         target="SettingsOpenSourceLicenses"
+       />
+-      <SettingsRow icon="doc.text" label={gt`Legal`} fullScreenTarget="SettingsLegal" />
+       {updateCheckAvailable ? (
+         <Pressable
+           accessibilityLabel={gt`Version ${{ version: versionLabel }}`}
+diff --git a/apps/mobile/src/features/settings/SettingsAuthRouteScreen.tsx b/apps/mobile/src/features/settings/SettingsAuthRouteScreen.tsx
+index 276f51fc..ae9cc943 100644
+--- a/apps/mobile/src/features/settings/SettingsAuthRouteScreen.tsx
++++ b/apps/mobile/src/features/settings/SettingsAuthRouteScreen.tsx
+@@ -1,15 +1,12 @@
+ import { useAuth } from "@clerk/expo";
+-import {
+-  AuthView,
+-  type UserProfileCustomPage,
+-  UserProfileView,
+-} from "@clerk/expo/native-components";
++import { type UserProfileCustomPage, UserProfileView } from "@clerk/expo/native-components";
+ import { useNavigation } from "@react-navigation/native";
+ import { useEffect, useState } from "react";
+ import { View } from "react-native";
+ 
+ import { hasCloudPublicConfig } from "../cloud/publicConfig";
+ import { T3ConnectProfilePage } from "../cloud/T3ConnectProfilePage";
++import { T3EmailSignInForm } from "../kanban/T3EmailSignInForm";
+ 
+ const USER_PROFILE_CUSTOM_PAGES = [
+   {
+@@ -29,33 +26,27 @@ function ConfiguredSettingsAuthRouteScreen() {
+   const { isLoaded, isSignedIn } = useAuth({ treatPendingAsSignedOut: false });
+   const navigation = useNavigation();
+   const handleHostBack = () => navigation.goBack();
+-  // Once signed in, stay on the profile view so signing out pops back instead of
+-  // flashing the sign-in form.
+-  const [hasBeenSignedIn, setHasBeenSignedIn] = useState(isSignedIn === true);
+-  if (isSignedIn && !hasBeenSignedIn) setHasBeenSignedIn(true);
++  // Which view this opened on. Signing in or out from it finishes the job, so it closes.
++  const [openedSignedIn, setOpenedSignedIn] = useState<boolean | null>(null);
++  if (isLoaded && openedSignedIn === null) setOpenedSignedIn(isSignedIn === true);
+ 
+-  // Clerk reports sign-out only through its auth store (the native profile view
+-  // and the T3 Connect page can both sign out), so this follows that store.
+-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pops the navigator when Clerk's auth store reports a sign-out from the profile view or Connect page
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Clerk reports signing in and out only through its auth store. The welcome screen may have closed this one already.
+   useEffect(() => {
+-    if (hasBeenSignedIn && isLoaded && isSignedIn === false) {
+-      navigation.goBack();
+-    }
+-  }, [hasBeenSignedIn, isLoaded, isSignedIn, navigation]);
++    if (openedSignedIn === null || !isLoaded || isSignedIn === openedSignedIn) return;
++    if (navigation.isFocused()) navigation.goBack();
++  }, [isLoaded, isSignedIn, navigation, openedSignedIn]);
+ 
+   return (
+     <View collapsable={false} className="flex-1 overflow-hidden bg-sheet">
+-      {isLoaded ? (
+-        hasBeenSignedIn ? (
+-          <UserProfileView
+-            customPages={USER_PROFILE_CUSTOM_PAGES}
+-            isDismissible={false}
+-            onHostBack={handleHostBack}
+-          />
+-        ) : (
+-          <AuthView isDismissible={false} onHostBack={handleHostBack} />
+-        )
+-      ) : null}
++      {openedSignedIn === null ? null : openedSignedIn ? (
++        <UserProfileView
++          customPages={USER_PROFILE_CUSTOM_PAGES}
++          isDismissible={false}
++          onHostBack={handleHostBack}
++        />
++      ) : (
++        <T3EmailSignInForm onCancel={handleHostBack} />
++      )}
+     </View>
+   );
+ }
+diff --git a/apps/mobile/src/features/settings/SettingsRouteScreen.tsx b/apps/mobile/src/features/settings/SettingsRouteScreen.tsx
+index 6850a408..5de52c1a 100644
+--- a/apps/mobile/src/features/settings/SettingsRouteScreen.tsx
++++ b/apps/mobile/src/features/settings/SettingsRouteScreen.tsx
+@@ -22,6 +22,7 @@ import { useNativeColumnLayoutMetrics } from "../../native/native-layout-metrics
+ import { deriveProjectGroupLabel } from "@t3tools/client-runtime/state/project-grouping";
+ import { useSafeAreaInsets } from "react-native-safe-area-context";
+ 
++import { supportsAgentAwarenessPush } from "../agent-awareness/capabilities";
+ import { hasCloudPublicConfig } from "../cloud/publicConfig";
+ import { useAdaptiveWorkspaceLayout } from "../layout/adaptive-workspace-context";
+ import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
+@@ -134,12 +135,16 @@ function ConfiguredSettingsRouteScreen() {
+           onPress: () => navigation.navigate("SettingsAuth"),
+         },
+         environmentsRow(gt`Environments`, Object.keys(savedConnectionsById).length),
+-        {
+-          id: "SettingsNotifications",
+-          icon: "bell.badge",
+-          label: gt`Notifications`,
+-          target: "SettingsNotifications",
+-        },
++        ...(supportsAgentAwarenessPush()
++          ? [
++              {
++                id: "SettingsNotifications",
++                icon: "bell.badge",
++                label: gt`Notifications`,
++                target: "SettingsNotifications",
++              } as const,
++            ]
++          : []),
+       ]}
+     />
+   );
+diff --git a/apps/mobile/src/features/threads/thread-work-log.tsx b/apps/mobile/src/features/threads/thread-work-log.tsx
+index 8c1f7279..99d1d3c9 100644
+--- a/apps/mobile/src/features/threads/thread-work-log.tsx
++++ b/apps/mobile/src/features/threads/thread-work-log.tsx
+@@ -75,7 +75,6 @@ import {
+ } from "@t3tools/client-runtime/work-log/command-label";
+ 
+ import { AppText as Text } from "../../components/ui/AppText";
+-import { T3Wordmark } from "../../components/T3Wordmark";
+ import { BrowserAppIcon } from "./BrowserAppIcon";
+ import { useAppActive, useReduceMotionEnabled } from "../../lib/appState";
+ import { cn } from "../../lib/cn";
+@@ -155,7 +154,11 @@ function WorkLogIcon(props: {
+   const colorClassName = props.highlighted ? "accent-foreground" : props.colorClassName;
+   if (props.icon === "t3-code") {
+     return (
+-      <T3Wordmark height={10} {...(colorClassName ? { colorClassName } : { color: props.color })} />
++      <SymbolView
++        name="rectangle.split.3x1"
++        size={14}
++        {...(colorClassName ? { tintColorClassName: colorClassName } : { tintColor: props.color })}
++      />
+     );
+   }
+   if (props.icon === "computer") {
+diff --git a/apps/mobile/src/lib/appLinking.ts b/apps/mobile/src/lib/appLinking.ts
+index 6c0e4b84..ee3e8769 100644
+--- a/apps/mobile/src/lib/appLinking.ts
++++ b/apps/mobile/src/lib/appLinking.ts
+@@ -12,7 +12,7 @@ export function shouldHandleAppLink(url: string, cloudConfigured: boolean): bool
+   return (
+     !route.includes("://expo-development-client") &&
+     !route.includes("://expo-sharing") &&
+-    !/^t3code(-dev|-preview)?:\/*$/.test(url) &&
++    !/^(agentkanban|t3code(-dev|-preview)?):\/*$/.test(url) &&
+     (cloudConfigured || !CLOUD_ONLY_LINK_PATH.test(route))
+   );
+ }
+diff --git a/apps/mobile/src/native/v5-workspace-context.tsx b/apps/mobile/src/native/v5-workspace-context.tsx
+index 8c815303..2ddffde1 100644
+--- a/apps/mobile/src/native/v5-workspace-context.tsx
++++ b/apps/mobile/src/native/v5-workspace-context.tsx
+@@ -53,3 +53,6 @@ export const NativeWorkspaceInspectorContext = createContext<{
+   readonly content: InspectorContent | undefined;
+   readonly visible: boolean;
+ }>({ content: undefined, visible: false });
++
++/** The selected tab is one full page, such as the board: what it opens has no list beside it. */
++export const WorkspacePageContext = createContext(false);
+diff --git a/apps/mobile/src/state/use-remote-environment-registry.ts b/apps/mobile/src/state/use-remote-environment-registry.ts
+index 5a55087e..086b2a4f 100644
+--- a/apps/mobile/src/state/use-remote-environment-registry.ts
++++ b/apps/mobile/src/state/use-remote-environment-registry.ts
+@@ -52,6 +52,8 @@ export interface PairingOutcome {
+   readonly ok: boolean;
+   /** Shown beside the pairing form; null when the failure got its own dialog. */
+   readonly error: string | null;
++  /** The request never got through, as when iOS keeps the app off the local network. */
++  readonly unreachable?: boolean;
+ }
+ 
+ /** Pairs with the environment behind a pairing link and saves it. */
+@@ -80,7 +82,9 @@ export async function pairEnvironment(
+     Dialog.alert(m(msg("Client not supported")), message);
+     return { ok: false, error: null };
+   }
+-  return { ok: false, error: message };
++  const unreachable =
++    error !== null && typeof error === "object" && "reason" in error && error.reason === "network";
++  return { ok: false, error: message, unreachable };
+ }
+ 
+ const remoteEnvironmentProjections = createRemoteEnvironmentProjectionAtoms({
